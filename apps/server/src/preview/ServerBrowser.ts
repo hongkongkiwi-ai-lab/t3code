@@ -83,6 +83,7 @@ import * as ServerConfig from "../config.ts";
 import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
+import { browserBackend } from "./BrowserBackend.ts";
 import * as DesktopBrowserChannel from "./DesktopBrowserChannel.ts";
 import * as PreviewAgentActivity from "./PreviewAgentActivity.ts";
 import * as PreviewManager from "./Manager.ts";
@@ -650,10 +651,23 @@ const make = Effect.gen(function* () {
   let viewerResizeOrder = 0;
 
   const contextsProvider = yield* ServerBrowserContextsProvider;
+  const browserEnv = yield* HostProcess.Environment;
+  const selectedBackend =
+    browserEnv.T3CODE_BROWSER_BACKEND ??
+    (yield* (yield* FileSystem.FileSystem)
+      .readFileString(NodePath.join(config.baseDir, "browser-backend"))
+      .pipe(Effect.orElseSucceed(() => "default")));
+  const backend = browserBackend({ ...browserEnv, T3CODE_BROWSER_BACKEND: selectedBackend });
+  const useDesktop = !backend && desktopChannel.available;
   const contexts = contextsProvider.create({
-    profilesDir: NodePath.join(config.stateDir, "server-browser", "profiles"),
+    profilesDir: NodePath.join(
+      config.stateDir,
+      "server-browser",
+      backend ? `profiles-${backend.name}` : "profiles",
+    ),
     idleBrowserMs: 5 * 60_000,
-    executable: () => runPromise(previewBrowser.executable),
+    executable: backend?.executable ?? (() => runPromise(previewBrowser.executable)),
+    ...(backend?.browserType ? { browserType: backend.browserType } : {}),
     chrome: { version: PreviewBrowser.VERSION, platform: host.platform },
     // An agent scope keeps Chrome out of the server's memory protection and OOM score.
     launcher: async (executable) => {
@@ -1196,7 +1210,7 @@ const make = Effect.gen(function* () {
   };
 
   const desktopRenders = (snapshot: PreviewSessionSnapshot) =>
-    desktopChannel.available && !snapshot.headless
+    useDesktop && !snapshot.headless
       ? runPromise(
           Effect.gen(function* () {
             const key = { threadId: snapshot.threadId, tabId: snapshot.tabId };
@@ -1323,7 +1337,7 @@ const make = Effect.gen(function* () {
       },
       isolatedContext,
       desktop: desktop === null ? null : { close: desktop.close },
-      desktopMissed: adopted?.desktopMissed ?? (desktopChannel.available && desktop === null),
+      desktopMissed: adopted?.desktopMissed ?? (useDesktop && desktop === null),
       profileId: snapshot.profileId,
       openerTabId: adopted?.openerTabId,
       downloads: [],

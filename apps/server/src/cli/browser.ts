@@ -22,6 +22,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
 import * as ExternalLauncher from "../process/externalLauncher.ts";
+import { browserBackend } from "../preview/BrowserBackend.ts";
 import { AGENT_THREAD_ENV } from "../preview/PortScanner.ts";
 import * as PreviewBrowserHost from "../preview/PreviewBrowserHost.ts";
 import { resolveBaseDir } from "../os-jank.ts";
@@ -396,7 +397,59 @@ const browserOpenCommand = Command.make("open", {
   ),
 );
 
+const browserBackendCommand = Command.make("backend", {
+  baseDir: baseDirFlag,
+  name: Argument.String("name").pipe(Argument.optional),
+}).pipe(
+  Command.withDescription(
+    "List installed preview backends or select default, patchright or cloakbrowser for the next server start.",
+  ),
+  Command.withHandler(({ baseDir, name }) =>
+    Effect.gen(function* () {
+      const env = yield* HostProcess.Environment;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* resolveBaseDir(Option.getOrUndefined(baseDir) ?? env.T3CODE_HOME);
+      const file = path.join(home, "browser-backend");
+      const selected =
+        env.T3CODE_BROWSER_BACKEND ??
+        (yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => "default"))).trim();
+      const choices = ["default", "patchright", "cloakbrowser"];
+      const requested = Option.getOrUndefined(name);
+      if (requested !== undefined && !choices.includes(requested))
+        return yield* new BrowserSetupStepError({
+          step: "select browser",
+          detail: "Choose default, patchright or cloakbrowser.",
+        });
+      for (const choice of choices) {
+        if (requested && requested !== choice) continue;
+        const backend = browserBackend({ ...env, T3CODE_BROWSER_BACKEND: choice });
+        const check = backend
+          ? Effect.tryPromise({
+              try: () => backend.executable(),
+              catch: (cause) =>
+                new BrowserSetupStepError({ step: "select " + choice, detail: String(cause) }),
+            })
+          : Effect.succeed("built in");
+        if (requested) {
+          yield* check;
+          yield* fs.makeDirectory(home, { recursive: true });
+          yield* fs.writeFileString(file, choice);
+          yield* Console.log(
+            env.T3CODE_BROWSER_BACKEND !== undefined
+              ? "Saved. T3CODE_BROWSER_BACKEND currently overrides this selection."
+              : "Saved. Restart the T3 server to apply.",
+          );
+        } else {
+          const status = yield* check.pipe(Effect.orElseSucceed(() => "unavailable"));
+          yield* Console.log(`${choice === selected ? "*" : " "} ${choice} (${status})`);
+        }
+      }
+    }),
+  ),
+);
+
 export const browserCommand = Command.make("browser").pipe(
   Command.withDescription("Open pages in T3's browser and set it up on this host."),
-  Command.withSubcommands([browserSetupCommand, browserOpenCommand]),
+  Command.withSubcommands([browserSetupCommand, browserOpenCommand, browserBackendCommand]),
 );

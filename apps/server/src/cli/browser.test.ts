@@ -254,3 +254,31 @@ it.effect.each([
     expect({ thread, host, printed: yield* TestConsole.errorLines }).toEqual(input.expected);
   }).pipe(Effect.provide(Layer.fresh(TestConsole.layer))),
 );
+
+it.effect("browser backend lists available choices and only saves usable selections", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const home = yield* fs.makeTempDirectoryScoped();
+    const run = Command.runWith(browserCommand, { version: packageJson.version });
+    const select = (...args: string[]) => run(["backend", ...args, "--base-dir", home]);
+    yield* select();
+    const output = (yield* TestConsole.logLines).join("\n");
+    expect(output).toContain("* default");
+    expect(output).toContain("patchright (unavailable)");
+    yield* select("default");
+    expect(yield* Effect.flip(select("patchright"))).toBeDefined();
+    expect(yield* fs.readFileString(`${home}/browser-backend`)).toBe("default");
+  }).pipe(
+    Effect.scoped,
+    Effect.provideService(HostProcess.Environment, {}),
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        NetService.layer,
+        FetchHttpClient.layer,
+        Layer.fresh(TestConsole.layer),
+      ),
+    ),
+  ),
+);
